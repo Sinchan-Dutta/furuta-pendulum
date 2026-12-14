@@ -6,8 +6,8 @@ Two simulation implementations of rotary inverted pendulum swing-up and upright 
 
 | Simulation | What to look for | Output |
 | --- | --- | --- |
-| Python NMPC, full-state feedback | Swing-up from hanging and upright balancing under a ±4 V limit | [State and voltage traces](python/results/nmpc_results_without_noise.png) · [Animation](python/results/nmpc_closed_loop.mp4) |
-| Python NMPC with EKF | Recovery from a +0.3 rad perturbation at 2.5 s with noisy measurements and one-sample actuator latency | [Closed-loop traces](python/results/nmpc_results_ekf.png) · [EKF traces](python/results/nmpc_results_with_noise.png) · [Animation](python/results/nmpc_closed_loop_ekf.mp4) |
+| Python NMPC, full-state feedback | Swing-up from hanging and upright balancing under a ±4 V limit (upright in about 1 s; voltage saturates at ±4 V during swing-up) | [State and voltage traces](python/results/nmpc_results_without_noise.png) · [Animation](python/results/nmpc_closed_loop.mp4) |
+| Python NMPC with EKF | Recovery from a +0.3 rad perturbation at 2.5 s with noisy measurements and one-sample actuator latency (recovers in about 0.7 s) | [Closed-loop traces](python/results/nmpc_results_ekf.png) · [EKF traces](python/results/nmpc_results_with_noise.png) · [Animation](python/results/nmpc_closed_loop_ekf.mp4) |
 | MATLAB swing-up and LQR | Swing-up, transition to LQR near upright, and motor-current response | [State and voltage traces](Matlab/results/state_variation_with_time.png) · [Animation](Matlab/results/furuta_motor.mp4) |
 | MATLAB H2 (Kalman filter + LQR) | Balancing from angle and current measurements with noise, estimate vs true state, and comparison with full-state feedback | [State tracking](Matlab/results/h2_state_tracking.png) · [Covariance](Matlab/results/h2_P33.png) · [Output vs full-state feedback](Matlab/results/h2_output_vs_full_state.png) · [Swing-up](Matlab/results/h2_swingup.png) · [Animation](Matlab/results/furuta_h2_balancing.mp4) |
 
@@ -26,9 +26,9 @@ python unified_nmpc_without_noise.py
 python unified_nmpc_with_noise.py
 ```
 
-The scripts write PNG plots and MP4 animations to the working directory. For MATLAB, open and run [swingup_lqr_controller.m](Matlab/src/swingup_lqr_controller.m). The script plots state trajectories and writes the animation to the working directory. It uses `yline` (R2018b or later) and `wrapToPi` from Mapping Toolbox.
+The scripts write PNG plots and MP4 animations to the working directory, and call `plt.show()`, so close each plot window for the script to continue. For MATLAB, open and run [swingup_lqr_controller.m](Matlab/src/swingup_lqr_controller.m). The script plots state trajectories and writes the animation to the working directory. It uses `yline` (R2018b or later) and `wrapToPi` from Mapping Toolbox.
 
-The H2 script, [swingup_h2_controller.m](Matlab/src/swingup_h2_controller.m), needs only base MATLAB (R2018b or later); the Control System Toolbox is used for one optional check (`dare`). The `opts` struct at the top of the file controls the outputs: with `record_video = true` (the default) the animation is written to `furuta_h2_balancing.mp4` next to the script, and `save_figures = true` writes the four result PNGs to `Matlab/results`.
+The H2 script, [swingup_h2_controller.m](Matlab/src/swingup_h2_controller.m), needs only base MATLAB (R2018b or later); the Control System Toolbox is used for one optional check (`dare`). The `opts` struct at the top of the file controls the outputs: with `record_video = true` (the default) the animation is written to `furuta_h2_balancing.mp4` next to the script, and `save_figures = true` (the default is `false`) writes the four result PNGs to `Matlab/results`.
 
 ## Implementation
 
@@ -155,7 +155,7 @@ At every step the controller solves, over a horizon of N = 20 steps at dt = 0.02
 **Constraints:**
 
 - The true nonlinear dynamics (RK4, with the motor model in the loop) as an equality constraint at every step, and the initial state equal to the current state (or estimate).
-- Arm angle |θ| ≤ π, pendulum angle |φ| ≤ 2π, and actuator voltage |V| ≤ 4 V.
+- Arm angle |θ| ≤ π, pendulum angle |φ| ≤ 2π, and actuator voltage |V| ≤ 4 V. These bound the *predicted* trajectory only. In the noisy run the true arm angle peaks at about 3.2 rad, slightly beyond π, because the plant sees estimation error and a one-step delay that the prediction does not.
 
 **Solver:** IPOPT through CasADi, built once and reused, with the initial state as a parameter. Warm starting is enabled, with at most 50 iterations and a tolerance of 1e-4 for speed. Only the first voltage of each solution is applied (receding horizon). The solver is warm-started from the previous solution; the noiseless run uses a swing-up trajectory as the first guess, the noisy run starts from zeros.
 
@@ -176,7 +176,7 @@ In Python, one receding-horizon optimization handles both swing-up and upright s
 
 `python/src/ekf.py` implements an EKF over the four states `[θ, θ̇, φ, φ̇]`.
 
-- **Predict:** the estimate is propagated with the same nonlinear RK4 model, using the previously applied torque. The covariance is propagated as `P ← F·P·Fᵀ + Q`, where `F ≈ I + A·dt` is a first-order discretization of the Jacobian `A = ∂f/∂x`, obtained symbolically with CasADi.
+- **Predict:** the estimate is propagated with the same nonlinear RK4 model, using the previously applied torque. The covariance is propagated as `P ← F·P·Fᵀ + Q`, where `F ≈ I + A·dt` is a first-order discretization of the Jacobian `A = ∂f/∂x`, obtained symbolically with CasADi and evaluated at the already-propagated estimate.
 - **Update:** all four states are measured (`H = I`). The innovation is computed with the angular error wrapped to the shortest path in [−π, π], followed by the standard Kalman gain update.
 - **Continuous state:** the estimated state itself is not wrapped, so the NMPC always sees a continuous angle.
 - **Tuning:** `R` equals the sensor variances; `Q = diag(1e-6, 1e-4, 1e-6, 1e-4)` (larger on the velocities, which are harder to predict); `P0 = 1e-4·I`.
@@ -191,6 +191,19 @@ In Python, one receding-horizon optimization handles both swing-up and upright s
 4. The first voltage is applied to the true plant with **one step of actuator latency** (the previous command is the one that acts).
 
 The 5 s simulation starts with the pendulum hanging at rest and the EKF initialized at the simulated state. A +0.3 rad perturbation is added to the pendulum angle at step 100.
+
+## Observed performance (Python NMPC)
+
+Read off the plots in `python/results/`, so values are approximate. Solve time per step is not measured.
+
+| | Full-state feedback | NMPC + EKF |
+| --- | --- | --- |
+| Pendulum first upright | ~1 s | ~1.3 s (overshoots to ~3.55 rad, settles by ~2 s) |
+| Peak \|voltage\| | 4 V (saturated) | 4 V (saturated, several times) |
+| Perturbation recovery (+0.3 rad at 2.5 s) | n/a | ~0.7 s |
+| Arm angle at 5 s | ~0.3 rad from center | ~-0.2 rad from center |
+
+The arm is not fully recentered within the 5 s run in either case. Because φ is unwrapped, the upright equilibrium appears as φ ≈ −π in the plots.
 
 ## Simulation setups
 
@@ -207,4 +220,4 @@ The 5 s simulation starts with the pendulum hanging at rest and the EKF initiali
 
 ## Scope of validation
 
-The results are from simulation. The MATLAB H2 controller is designed on the linearization at upright and its filter noise levels are assumed, and its results come from one random seed. Its swing-up phase is the energy-based law, not an H2 design. The Python EKF receives noisy measurements of angles and angular velocities, so the experiment leaves angle-only estimation open. The disturbance run uses a matched prediction model, a fixed one-sample delay and one injected angle perturbation. The MATLAB controller assumes full-state feedback and switches modes inside the ODE function.
+The results are from simulation. The MATLAB H2 controller is designed on the linearization at upright and its filter noise levels are assumed, and its results come from one random seed. Its swing-up phase is the energy-based law, not an H2 design. The Python EKF receives noisy measurements of angles and angular velocities, so the experiment leaves angle-only estimation open. The NMPC solve time per step has not been measured, so real-time feasibility is untested. The disturbance run uses a matched prediction model (the controller's model equals the simulated plant), a fixed one-sample delay and one injected angle perturbation. The MATLAB controller assumes full-state feedback and switches modes inside the ODE function.
